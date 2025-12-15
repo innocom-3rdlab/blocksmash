@@ -1,0 +1,817 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Super Block Smash</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #222;
+            color: white;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            user-select: none;
+        }
+
+        #game-container {
+            position: relative;
+            box-shadow: 0 0 50px rgba(0,0,0,0.5);
+            border: 4px solid #444;
+            background: linear-gradient(to bottom, #87CEEB 0%, #E0F6FF 100%); /* 空の背景 */
+        }
+
+        canvas {
+            display: block;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            justify-content: space-between;
+            padding: 20px;
+            box-sizing: border-box;
+        }
+
+        .player-stats {
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px;
+            border-radius: 10px;
+            width: 180px; /* 少し広げた */
+            text-align: center;
+            border: 2px solid white;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+
+        .p1-stats { border-color: #ff4757; color: #ff4757; }
+        .p2-stats { border-color: #1e90ff; color: #1e90ff; }
+
+        .percent {
+            font-size: 48px;
+            font-weight: bold;
+            text-shadow: 2px 2px 0 #000;
+        }
+
+        .special-gauge {
+            width: 100%;
+            height: 10px;
+            background: #444;
+            margin-top: 5px;
+            border-radius: 5px;
+            overflow: hidden;
+            position: relative;
+        }
+        
+        .special-fill {
+            height: 100%;
+            width: 100%;
+            background: #ff0;
+            transition: width 0.1s linear;
+        }
+        
+        .special-text {
+            font-size: 12px;
+            color: white;
+            margin-top: 2px;
+            font-weight: bold;
+        }
+
+        #message-overlay {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 72px;
+            font-weight: 900;
+            color: yellow;
+            text-shadow: 4px 4px 0 #000;
+            display: none;
+            text-align: center;
+            white-space: nowrap;
+            z-index: 10;
+        }
+        
+        #controls-hint {
+            margin-top: 10px;
+            color: #888;
+            font-size: 14px;
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <canvas id="gameCanvas" width="960" height="540"></canvas>
+        <div id="ui-layer">
+            <div class="player-stats p1-stats">
+                <div>P1 Cat (WASD)</div>
+                <div id="p1-percent" class="percent">0%</div>
+                <div class="special-gauge"><div id="p1-special" class="special-fill"></div></div>
+                <div class="special-text">SPECIAL: G</div>
+            </div>
+            <div class="player-stats p2-stats">
+                <div>P2 Dog (Arrows)</div>
+                <div id="p2-percent" class="percent">0%</div>
+                <div class="special-gauge"><div id="p2-special" class="special-fill"></div></div>
+                <div class="special-text">SPECIAL: L</div>
+            </div>
+        </div>
+        <div id="message-overlay">GAME SET!</div>
+    </div>
+    <div id="controls-hint">
+        移動: WASD / 矢印キー | 通常攻撃: F / K | <span style="color:yellow; font-weight:bold;">必殺技: G / L</span> | ジャンプ: W / 上矢印
+    </div>
+
+<script>
+/**
+ * ゲーム設定と定数
+ */
+const CANVAS_WIDTH = 960;
+const CANVAS_HEIGHT = 540;
+const GRAVITY = 0.6;
+const FRICTION = 0.85; // 地上の摩擦
+const AIR_RESISTANCE = 0.95; // 空中の抵抗
+const JUMP_FORCE = -14;
+const MOVE_SPEED = 1.5;
+const MAX_SPEED = 8;
+const ATTACK_COOLDOWN = 20;
+const SPECIAL_COOLDOWN_MAX = 100; // 必殺技のクールダウンフレーム
+const KNOCKBACK_SCALING = 0.15; // ダメージによる吹っ飛び倍率
+const HIT_STOP_FRAMES = 8; // ヒット時の硬直フレーム
+
+// キー入力管理
+const keys = {};
+
+window.addEventListener('keydown', (e) => {
+    keys[e.code] = true;
+    if (e.code === 'Space' && gameState.isGameOver) {
+        resetGame();
+    }
+});
+window.addEventListener('keyup', (e) => {
+    keys[e.code] = false;
+});
+
+/**
+ * ゲームのメイン状態
+ */
+const gameState = {
+    isGameOver: false,
+    winnerId: null, // 勝者IDを追加
+    hitStop: 0,
+    screenShake: 0
+};
+
+/**
+ * パーティクルクラス (ヒットエフェクト)
+ */
+class Particle {
+    constructor(x, y, color, speed) {
+        this.x = x;
+        this.y = y;
+        this.color = color;
+        const angle = Math.random() * Math.PI * 2;
+        const velocity = Math.random() * speed + 2;
+        this.vx = Math.cos(angle) * velocity;
+        this.vy = Math.sin(angle) * velocity;
+        this.life = 30 + Math.random() * 20;
+        this.size = Math.random() * 5 + 2;
+    }
+
+    update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.life--;
+        this.size *= 0.95;
+    }
+
+    draw(ctx) {
+        ctx.fillStyle = this.color;
+        ctx.fillRect(this.x, this.y, this.size, this.size);
+    }
+}
+
+/**
+ * 飛び道具クラス (必殺技)
+ */
+class Projectile {
+    constructor(ownerId, x, y, facing, type) {
+        this.ownerId = ownerId;
+        this.x = x;
+        this.y = y;
+        this.type = type; // 'star' or 'bone'
+        this.facing = facing;
+        this.vx = facing * 12; // 弾速
+        this.vy = 0;
+        this.size = 24;
+        this.life = 80; // 画面外に出るか一定時間で消滅
+        this.rotation = 0;
+    }
+
+    update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.life--;
+        this.rotation += 0.2 * this.facing;
+    }
+
+    draw(ctx) {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.rotation);
+
+        if (this.type === 'star') {
+            // 猫のスター
+            ctx.fillStyle = '#FFD700';
+            ctx.beginPath();
+            for (let i = 0; i < 5; i++) {
+                ctx.lineTo(Math.cos((18 + i * 72) * Math.PI / 180) * 12,
+                           -Math.sin((18 + i * 72) * Math.PI / 180) * 12);
+                ctx.lineTo(Math.cos((54 + i * 72) * Math.PI / 180) * 5,
+                           -Math.sin((54 + i * 72) * Math.PI / 180) * 5);
+            }
+            ctx.closePath();
+            ctx.fill();
+            ctx.strokeStyle = '#FFA500';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        } else {
+            // 犬の骨
+            ctx.fillStyle = '#EEE';
+            ctx.strokeStyle = '#BBB';
+            ctx.lineWidth = 2;
+            // 簡易的な骨の形
+            ctx.beginPath();
+            ctx.moveTo(-10, 0);
+            ctx.lineTo(10, 0);
+            ctx.stroke();
+            
+            ctx.beginPath();
+            ctx.arc(-10, -4, 4, 0, Math.PI * 2);
+            ctx.arc(-10, 4, 4, 0, Math.PI * 2);
+            ctx.arc(10, -4, 4, 0, Math.PI * 2);
+            ctx.arc(10, 4, 4, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        ctx.restore();
+    }
+}
+
+let particles = [];
+let projectiles = [];
+
+/**
+ * プレイヤー・キャラクタークラス
+ */
+class Player {
+    constructor(id, x, y, color, controls) {
+        this.id = id;
+        this.x = x;
+        this.y = y;
+        this.width = 40;
+        this.height = 40;
+        this.color = color;
+        this.controls = controls;
+        
+        // 物理パラメータ
+        this.vx = 0;
+        this.vy = 0;
+        this.percent = 0;
+        
+        // 状態
+        this.isGrounded = false;
+        this.jumps = 0; 
+        this.facing = 1; 
+        this.attackCooldown = 0;
+        this.specialCooldown = 0; // 必殺技クールダウン
+        this.isAttacking = false;
+        this.hitbox = null; 
+        this.isHit = false; 
+        this.hitStun = 0;
+    }
+
+    update(platforms, opponent) {
+        // 必殺技クールダウン回復
+        if (this.specialCooldown > 0) this.specialCooldown--;
+
+        if (this.hitStun > 0) {
+            this.hitStun--;
+            this.applyPhysics();
+            return; // スタン中は操作不能
+        }
+
+        // 1. 入力処理
+        if (keys[this.controls.left]) {
+            this.vx -= MOVE_SPEED;
+            this.facing = -1;
+        }
+        if (keys[this.controls.right]) {
+            this.vx += MOVE_SPEED;
+            this.facing = 1;
+        }
+
+        // ジャンプ
+        if (keys[this.controls.jump]) {
+            if (!this.keysPrevJump) { 
+                if (this.isGrounded) {
+                    this.vy = JUMP_FORCE;
+                    this.isGrounded = false;
+                    this.jumps = 1;
+                    createDust(this.x + this.width/2, this.y + this.height);
+                } else if (this.jumps < 2) {
+                    this.vy = JUMP_FORCE * 0.9;
+                    this.jumps++;
+                    createDust(this.x + this.width/2, this.y + this.height, '#fff');
+                }
+            }
+            this.keysPrevJump = true;
+        } else {
+            this.keysPrevJump = false;
+        }
+
+        // 攻撃処理
+        if (this.attackCooldown > 0) this.attackCooldown--;
+        
+        // 通常攻撃 (F / K)
+        if (keys[this.controls.attackNormal] && this.attackCooldown === 0) {
+            this.performNormalAttack();
+        }
+        
+        // 必殺技 (G / L)
+        if (keys[this.controls.attackSpecial] && this.specialCooldown === 0 && this.attackCooldown === 0) {
+            this.performSpecialAttack();
+        }
+
+        // 2. 物理適用
+        this.applyPhysics();
+
+        // 3. 通常攻撃判定の寿命管理
+        if (this.isAttacking && this.hitbox) {
+            this.hitbox.life--;
+            if (this.hitbox.life <= 0) {
+                this.isAttacking = false;
+                this.hitbox = null;
+            } else {
+                // 攻撃判定の位置更新
+                this.hitbox.x = this.x + (this.facing === 1 ? this.width : -this.hitbox.width);
+                this.hitbox.y = this.y + 5;
+                
+                // 相手との当たり判定
+                if (checkCollision(this.hitbox, opponent)) {
+                    if (!opponent.isHit && opponent.hitStun <= 0) {
+                        this.hitOpponent(opponent, 12, 5, 20); // 通常攻撃: ダメージ12, ベース吹っ飛び5, 硬直20
+                        this.isAttacking = false; // ヒットしたら攻撃判定消失
+                        this.hitbox = null;
+                    }
+                }
+            }
+        }
+
+        // 4. 地面判定
+        this.isGrounded = false;
+        platforms.forEach(platform => {
+            if (this.x < platform.x + platform.width &&
+                this.x + this.width > platform.x &&
+                this.y + this.height >= platform.y &&
+                this.y + this.height <= platform.y + platform.height + 10 && 
+                this.vy >= 0) {
+                    
+                this.isGrounded = true;
+                this.vy = 0;
+                this.y = platform.y - this.height;
+                this.jumps = 0;
+            }
+        });
+
+        // 画面外落下判定
+        if (this.y > CANVAS_HEIGHT + 100 || this.x < -100 || this.x > CANVAS_WIDTH + 100) {
+            endGame(opponent.id); 
+        }
+    }
+
+    applyPhysics() {
+        if (this.vx > MAX_SPEED) this.vx = MAX_SPEED;
+        if (this.vx < -MAX_SPEED) this.vx = -MAX_SPEED;
+
+        this.x += this.vx;
+        this.y += this.vy;
+
+        if (this.isGrounded) {
+            this.vx *= FRICTION;
+        } else {
+            this.vx *= AIR_RESISTANCE;
+            this.vy += GRAVITY;
+        }
+        if (Math.abs(this.vx) < 0.1) this.vx = 0;
+    }
+
+    performNormalAttack() {
+        this.isAttacking = true;
+        this.attackCooldown = ATTACK_COOLDOWN;
+        this.hitbox = {
+            x: 0, 
+            y: 0, 
+            width: 50, 
+            height: 30, 
+            life: 5
+        };
+    }
+
+    performSpecialAttack() {
+        this.attackCooldown = 15; // 硬直
+        this.specialCooldown = SPECIAL_COOLDOWN_MAX;
+        
+        // 飛び道具生成
+        const projType = this.id === 1 ? 'star' : 'bone';
+        const startX = this.x + (this.facing === 1 ? this.width + 10 : -30);
+        const startY = this.y + this.height / 2;
+        
+        projectiles.push(new Projectile(this.id, startX, startY, this.facing, projType));
+        
+        // 発射時の反動
+        this.vx = -this.facing * 3;
+    }
+
+    hitOpponent(opponent, damage, baseKnockback, stunTime) {
+        // ヒットストップ
+        gameState.hitStop = HIT_STOP_FRAMES;
+        gameState.screenShake = 10;
+
+        // ダメージ加算
+        opponent.percent += damage;
+
+        // 吹っ飛び計算
+        const scaling = opponent.percent * KNOCKBACK_SCALING;
+        const totalKnockback = baseKnockback + scaling;
+
+        // 方向計算 (相手から見て自分が左右どちらにいるか、または飛び道具の進行方向)
+        // ここではメソッド呼び出し元が制御しているが、簡易的に「自分(攻撃源)の向き」を使う
+        const directionX = this.facing;
+        const directionY = -0.8;
+
+        opponent.vx = directionX * totalKnockback;
+        opponent.vy = directionY * totalKnockback;
+        
+        opponent.hitStun = stunTime + opponent.percent * 0.2;
+        opponent.isGrounded = false;
+        
+        createExplosion(opponent.x + opponent.width/2, opponent.y + opponent.height/2, '#FFFF00');
+        updateUI();
+    }
+
+    // 外部からのダメージ処理 (飛び道具用)
+    takeDamage(damage, knockbackDirX, baseKnockback) {
+        gameState.hitStop = HIT_STOP_FRAMES;
+        gameState.screenShake = 10;
+
+        this.percent += damage;
+        
+        const scaling = this.percent * KNOCKBACK_SCALING;
+        const totalKnockback = baseKnockback + scaling;
+
+        this.vx = knockbackDirX * totalKnockback;
+        this.vy = -0.8 * totalKnockback;
+        
+        this.hitStun = 20 + this.percent * 0.2;
+        this.isGrounded = false;
+        
+        createExplosion(this.x + this.width/2, this.y + this.height/2, '#FFA500');
+        updateUI();
+    }
+
+    draw(ctx) {
+        ctx.save();
+        
+        let drawX = this.x;
+        let drawY = this.y;
+        
+        // 勝利アニメーション
+        const isWinning = gameState.isGameOver && gameState.winnerId === this.id;
+        if (isWinning) {
+            // 喜びのジャンプ (サイン波で上下)
+            const jumpOffset = Math.abs(Math.sin(Date.now() / 150)) * 15;
+            drawY -= jumpOffset;
+        }
+
+        if (this.hitStun > 0) {
+            drawX += (Math.random() - 0.5) * 4;
+            drawY += (Math.random() - 0.5) * 4;
+        }
+
+        const cx = drawX + this.width / 2;
+        const cy = drawY + this.height / 2;
+
+        ctx.translate(cx, cy);
+        ctx.scale(this.facing, 1);
+        ctx.translate(-cx, -cy);
+
+        const x = drawX;
+        const y = drawY;
+
+        if (this.id === 1) {
+            // --- 猫 ---
+            ctx.fillStyle = this.color;
+            ctx.beginPath();
+            ctx.moveTo(x + 5, y + 10); ctx.lineTo(x + 5, y); 
+            ctx.lineTo(x + 15, y + 10); ctx.lineTo(x + 25, y + 10);
+            ctx.lineTo(x + 35, y); ctx.lineTo(x + 35, y + 10);
+            ctx.fill();
+            ctx.beginPath();
+            ctx.roundRect(x, y + 8, 40, 32, 5);
+            ctx.fill();
+
+            // 目
+            if (isWinning) {
+                // 勝利時の目 (ニコニコ)
+                ctx.strokeStyle = 'black';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                // 左目 ^
+                ctx.moveTo(x + 24, y + 20); ctx.lineTo(x + 27, y + 17); ctx.lineTo(x + 30, y + 20);
+                // 右目 ^ (少しずらす)
+                ctx.moveTo(x + 32, y + 20); ctx.lineTo(x + 35, y + 17); ctx.lineTo(x + 38, y + 20);
+                ctx.stroke();
+            } else {
+                // 通常目
+                ctx.fillStyle = 'white';
+                ctx.beginPath(); ctx.arc(x + 28, y + 20, 5, 0, Math.PI * 2); ctx.fill();
+                ctx.fillStyle = 'black';
+                ctx.beginPath(); ctx.arc(x + 30, y + 20, 2, 0, Math.PI * 2); ctx.fill();
+            }
+
+            ctx.fillStyle = 'pink'; ctx.fillRect(x + 34, y + 25, 3, 3);
+            ctx.strokeStyle = 'white'; ctx.lineWidth = 1.5;
+            ctx.beginPath(); ctx.moveTo(x + 32, y + 28); ctx.lineTo(x + 44, y + 26);
+            ctx.moveTo(x + 32, y + 31); ctx.lineTo(x + 44, y + 33); ctx.stroke();
+            
+            // 尻尾 (勝利時は振る)
+            ctx.strokeStyle = this.color; ctx.lineWidth = 4; ctx.lineCap = 'round';
+            ctx.beginPath();
+            if (isWinning) {
+                 const tailWag = Math.sin(Date.now() / 100) * 10;
+                 ctx.moveTo(x + 2, y + 30); ctx.quadraticCurveTo(x - 10, y + 25 + tailWag, x - 5, y + 10);
+            } else {
+                 ctx.moveTo(x + 2, y + 30); ctx.quadraticCurveTo(x - 10, y + 25, x - 5, y + 10);
+            }
+            ctx.stroke();
+
+        } else {
+            // --- 犬 ---
+            ctx.fillStyle = this.color;
+            ctx.beginPath(); ctx.roundRect(x, y + 5, 40, 35, 4); ctx.fill();
+            ctx.fillStyle = '#104e8b'; 
+            
+            // 耳 (勝利時はパタパタ)
+            let earOffset = 0;
+            if (isWinning) earOffset = Math.sin(Date.now() / 80) * 3;
+
+            ctx.beginPath(); ctx.ellipse(x + 10, y + 15 + earOffset, 6, 10, Math.PI / 6, 0, Math.PI * 2); ctx.fill();
+            ctx.beginPath(); ctx.ellipse(x + 30, y + 15 + earOffset, 6, 10, -Math.PI / 6, 0, Math.PI * 2); ctx.fill();
+            
+            ctx.fillStyle = '#DDDDDD'; ctx.fillRect(x + 25, y + 20, 15, 12);
+            ctx.fillStyle = 'black'; ctx.beginPath(); ctx.arc(x + 38, y + 22, 3, 0, Math.PI * 2); ctx.fill();
+            
+            if (isWinning) {
+                // 勝利時の目 ( > < )
+                ctx.strokeStyle = 'black';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                // >
+                ctx.moveTo(x + 22, y + 16); ctx.lineTo(x + 25, y + 18); ctx.lineTo(x + 22, y + 20);
+                // <
+                ctx.moveTo(x + 30, y + 16); ctx.lineTo(x + 27, y + 18); ctx.lineTo(x + 30, y + 20);
+                ctx.stroke();
+            } else {
+                // 通常目
+                ctx.fillStyle = 'white'; ctx.fillRect(x + 22, y + 16, 5, 5); 
+                ctx.fillStyle = 'black'; ctx.fillRect(x + 24, y + 17, 2, 2);
+            }
+
+            ctx.strokeStyle = this.color; ctx.lineWidth = 4; ctx.lineCap = 'round';
+            ctx.beginPath(); ctx.moveTo(x + 2, y + 25); ctx.lineTo(x - 8, y + 18); ctx.stroke();
+        }
+
+        // 攻撃エフェクト
+        if (this.isAttacking) {
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+            ctx.beginPath();
+            ctx.arc(x + 30, y + 20, 40, -Math.PI/3, Math.PI/3);
+            ctx.arc(x + 30, y + 20, 30, Math.PI/3, -Math.PI/3, true);
+            ctx.fill();
+        }
+
+        ctx.restore();
+    }
+}
+
+/**
+ * ユーティリティ関数
+ */
+function checkCollision(rect1, rect2) {
+    // rect2がPlayerの場合、判定を少し甘くする（矩形そのままだと）
+    const r2x = rect2.x;
+    const r2y = rect2.y;
+    const r2w = rect2.width;
+    const r2h = rect2.height;
+
+    // 飛び道具(Projectle)の場合はsizeを持つ円形に近いが、ここでは矩形で簡易判定
+    const r1w = rect1.width || rect1.size;
+    const r1h = rect1.height || rect1.size;
+
+    return (rect1.x < r2x + r2w &&
+            rect1.x + r1w > r2x &&
+            rect1.y < r2y + r2h &&
+            rect1.y + r1h > r2y);
+}
+
+function createExplosion(x, y, color) {
+    for (let i = 0; i < 15; i++) {
+        particles.push(new Particle(x, y, color, 8));
+    }
+}
+
+function createDust(x, y, color = '#aaa') {
+    for (let i = 0; i < 5; i++) {
+        particles.push(new Particle(x, y, color, 2));
+    }
+}
+
+/**
+ * ゲーム初期化
+ */
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let p1, p2;
+let platforms = [];
+
+function initGame() {
+    // プレイヤー作成 (attackNormal: 通常, attackSpecial: 必殺技)
+    p1 = new Player(1, 300, 200, '#ff4757', {
+        left: 'KeyA', right: 'KeyD', jump: 'KeyW', attackNormal: 'KeyF', attackSpecial: 'KeyG'
+    });
+    p2 = new Player(2, 600, 200, '#1e90ff', {
+        left: 'ArrowLeft', right: 'ArrowRight', jump: 'ArrowUp', attackNormal: 'KeyK', attackSpecial: 'KeyL'
+    });
+
+    platforms = [
+        { x: 200, y: 400, width: 560, height: 20 }, 
+        { x: 150, y: 250, width: 150, height: 15 }, 
+        { x: 660, y: 250, width: 150, height: 15 }, 
+        { x: 400, y: 150, width: 160, height: 15 }  
+    ];
+    
+    projectiles = [];
+    particles = [];
+
+    gameState.isGameOver = false;
+    gameState.winnerId = null; // リセット
+    document.getElementById('message-overlay').style.display = 'none';
+    updateUI();
+}
+
+function updateUI() {
+    const p1Elem = document.getElementById('p1-percent');
+    const p2Elem = document.getElementById('p2-percent');
+    
+    p1Elem.innerText = Math.floor(p1.percent) + '%';
+    p2Elem.innerText = Math.floor(p2.percent) + '%';
+    
+    // パーセントカラー
+    const p1Color = Math.min(255, p1.percent * 2);
+    p1Elem.style.color = `rgb(255, ${255 - p1Color}, ${255 - p1Color})`;
+    const p2Color = Math.min(255, p2.percent * 2);
+    p2Elem.style.color = `rgb(255, ${255 - p2Color}, ${255 - p2Color})`;
+
+    // 必殺技ゲージ表示 (クールダウンの逆)
+    const p1Bar = document.getElementById('p1-special');
+    const p2Bar = document.getElementById('p2-special');
+    
+    const p1Ratio = 1 - (p1.specialCooldown / SPECIAL_COOLDOWN_MAX);
+    const p2Ratio = 1 - (p2.specialCooldown / SPECIAL_COOLDOWN_MAX);
+    
+    p1Bar.style.width = (p1Ratio * 100) + '%';
+    p2Bar.style.width = (p2Ratio * 100) + '%';
+    
+    p1Bar.style.backgroundColor = p1.specialCooldown === 0 ? '#ff0' : '#555';
+    p2Bar.style.backgroundColor = p2.specialCooldown === 0 ? '#ff0' : '#555';
+}
+
+function endGame(winnerId) {
+    if (gameState.isGameOver) return;
+    gameState.isGameOver = true;
+    gameState.winnerId = winnerId; // 勝者IDを記録
+    
+    const msg = document.getElementById('message-overlay');
+    const winnerName = winnerId === 1 ? "CAT" : "DOG";
+    msg.innerText = `${winnerName} WINS!`;
+    msg.style.display = 'block';
+}
+
+function resetGame() {
+    initGame();
+}
+
+/**
+ * メインループ
+ */
+function gameLoop() {
+    if (gameState.hitStop > 0) {
+        gameState.hitStop--;
+        const shakeX = (Math.random() - 0.5) * gameState.screenShake;
+        const shakeY = (Math.random() - 0.5) * gameState.screenShake;
+        ctx.setTransform(1, 0, 0, 1, shakeX, shakeY);
+        
+        if (gameState.hitStop <= 0) {
+            gameState.screenShake = 0;
+            ctx.setTransform(1, 0, 0, 1, 0, 0); 
+        } else {
+            requestAnimationFrame(gameLoop);
+            return; 
+        }
+    } else {
+         ctx.setTransform(1, 0, 0, 1, 0, 0);
+    }
+
+    ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+
+    if (!gameState.isGameOver) {
+        // 通常ゲーム更新
+        p1.update(platforms, p2);
+        p2.update(platforms, p1);
+
+        // 飛び道具更新 & 判定
+        for (let i = projectiles.length - 1; i >= 0; i--) {
+            let p = projectiles[i];
+            p.update();
+            
+            // 画面外削除
+            if (p.x < -100 || p.x > CANVAS_WIDTH + 100 || p.life <= 0) {
+                projectiles.splice(i, 1);
+                continue;
+            }
+
+            // ヒット判定
+            let target = null;
+            if (p.ownerId === 1) target = p2;
+            else target = p1;
+
+            if (checkCollision({x: p.x - p.size/2, y: p.y - p.size/2, width: p.size, height: p.size}, target)) {
+                if (target.hitStun <= 0) {
+                    // 必殺技ヒット処理: ダメージ15, 吹っ飛び強め(8)
+                    target.takeDamage(15, p.facing, 8);
+                    projectiles.splice(i, 1);
+                }
+            }
+        }
+        
+        updateUI(); 
+    } else {
+        // ゲームオーバー時でも、アニメーションのために描画更新は続ける
+        // 更新ロジックは止めるが、UI更新などは必要ならここに書く
+    }
+
+    // パーティクルは常に更新（爆発の余韻）
+    particles = particles.filter(p => p.life > 0);
+    particles.forEach(p => p.update());
+
+    // 描画
+    ctx.fillStyle = '#666';
+    platforms.forEach(p => {
+        ctx.fillRect(p.x, p.y, p.width, p.height);
+        ctx.fillStyle = '#888';
+        ctx.fillRect(p.x, p.y, p.width, 4);
+        ctx.fillStyle = '#666';
+    });
+
+    p1.draw(ctx);
+    p2.draw(ctx);
+
+    projectiles.forEach(p => p.draw(ctx));
+    particles.forEach(p => p.draw(ctx));
+
+    requestAnimationFrame(gameLoop);
+}
+
+// 開始
+initGame();
+gameLoop();
+
+</script>
+</body>
+</html>
